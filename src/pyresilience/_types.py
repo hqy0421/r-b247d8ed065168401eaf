@@ -39,6 +39,7 @@ class EventType(enum.Enum):
     SUCCESS = "success"
     FAILURE = "failure"
     COOLDOWN = "cooldown"
+    REJECTION_PROPAGATED = "rejection_propagated"
 
 
 @dataclass(frozen=True)
@@ -428,6 +429,38 @@ class SharedStateConfig:
 
 
 @dataclass
+class PropagationConfig:
+    """How nested decorated services' confirmed rejections travel upstream.
+
+    When a decorated function calls another decorated service and that service
+    rejects the call itself (its own circuit breaker is open or its rate limiter
+    is full), the rejection is already classified. This config decides what the
+    outer executor does with it. Without the config (or with
+    ``wrap_rejections=False``) the rejection is handled like any other
+    exception, preserving the pre-0.6.0 behaviour.
+
+    Args:
+        wrap_rejections: When True, a downstream ``CircuitOpenError`` or
+            ``RateLimitExceededError`` escaping the wrapped function is re-raised
+            as a ``ServiceRejectionError`` carrying the originating service name,
+            the rejection type and any recoverability hint. The original error
+            stays on ``__cause__``.
+        count_as_failure: Whether a propagated downstream rejection is recorded
+            on this executor's circuit breaker. False (default): the failure
+            belongs to the downstream service and must not be counted twice.
+            True: treat it like any other exception matching ``error_types``.
+        retry_rejections: Whether this executor retries a propagated downstream
+            rejection. False (default): the downstream decision is final and the
+            rejection propagates immediately (subject to fallback). True: it
+            enters the normal retry path when it matches ``retry_on``.
+    """
+
+    wrap_rejections: bool = True
+    count_as_failure: bool = False
+    retry_rejections: bool = False
+
+
+@dataclass
 class ResilienceConfig:
     """Combined resilience configuration for the @resilient decorator.
 
@@ -444,3 +477,4 @@ class ResilienceConfig:
     retry_budget: Optional[RetryBudgetConfig] = None
     listeners: list[ResilienceListener] = field(default_factory=list)
     shared_state: Optional[SharedStateConfig] = None
+    propagation: Optional[PropagationConfig] = None

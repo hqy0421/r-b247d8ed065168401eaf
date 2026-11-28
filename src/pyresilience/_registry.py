@@ -102,11 +102,11 @@ class ResilienceRegistry:
             if is_async:
                 from pyresilience._executor import _AsyncExecutor
 
-                result: Any = _AsyncExecutor(config, shared=parts)
+                result: Any = _AsyncExecutor(config, shared=parts, state_key=name)
             else:
                 from pyresilience._executor import _SyncExecutor
 
-                result = _SyncExecutor(config, shared=parts)
+                result = _SyncExecutor(config, shared=parts, state_key=name)
 
             self._executors[key] = result
             return result

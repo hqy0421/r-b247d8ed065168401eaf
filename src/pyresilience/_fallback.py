@@ -14,13 +14,20 @@ from pyresilience._exceptions import (
     RateLimitExceededError,
     ResilienceError,
     ResilienceTimeoutError,
+    ServiceRejectionError,
 )
 from pyresilience._types import EventType, FallbackConfig, ResilienceListener
 
 _monotonic = time.monotonic
 
-# Rejections raised by the executor itself always go to the fallback chain
-_REJECTIONS = (CircuitOpenError, RateLimitExceededError, BulkheadFullError)
+# Rejections raised by the executor itself always go to the fallback chain.
+# A ServiceRejectionError wraps a downstream rejection of one of these kinds.
+_REJECTIONS = (
+    CircuitOpenError,
+    RateLimitExceededError,
+    BulkheadFullError,
+    ServiceRejectionError,
+)
 
 
 def _apply_fallback(fallback_cfg: FallbackConfig, exc: BaseException) -> Any:

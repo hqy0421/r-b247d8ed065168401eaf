@@ -342,7 +342,25 @@ In-memory metrics collector.
 
 ### `EventType`
 
-`RETRY`, `RETRY_EXHAUSTED`, `TIMEOUT`, `CIRCUIT_OPEN`, `CIRCUIT_HALF_OPEN`, `CIRCUIT_CLOSED`, `FALLBACK_USED`, `COOLDOWN`, `BULKHEAD_REJECTED`, `RATE_LIMITED`, `CACHE_HIT`, `CACHE_MISS`, `SUCCESS`, `FAILURE`, `SLOW_CALL`
+`RETRY`, `RETRY_EXHAUSTED`, `TIMEOUT`, `CIRCUIT_OPEN`, `CIRCUIT_HALF_OPEN`, `CIRCUIT_CLOSED`, `FALLBACK_USED`, `COOLDOWN`, `BULKHEAD_REJECTED`, `RATE_LIMITED`, `CACHE_HIT`, `CACHE_MISS`, `SUCCESS`, `FAILURE`, `SLOW_CALL`, `REJECTION_PROPAGATED`
+
+## Propagation
+
+### `PropagationConfig(wrap_rejections=True, count_as_failure=False, retry_rejections=False)`
+
+Controls how rejections already confirmed by a nested decorated service (its circuit breaker or
+rate limiter) travel through this executor. See [Downstream Propagation](advanced/propagation.md).
+
+### `ServiceRejectionError`
+
+A `ResilienceError` wrapping a downstream `CircuitOpenError` or `RateLimitExceededError`.
+
+| Attribute | Description |
+|-------|-------------|
+| `service` | Name of the service whose executor first classified the rejection (the registry name under a `ResilienceRegistry`, otherwise the decorated function name) |
+| `rejection_type` | Class name of the original rejection, preserved across wrapper layers |
+| `retry_after` | Recoverability hint in seconds, or `None` |
+| `__cause__` | The rejection from the layer immediately below |
 
 ## Exceptions
 

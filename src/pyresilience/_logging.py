@@ -31,7 +31,7 @@ resilience_context: contextvars.ContextVar[Optional[dict[str, Any]]] = contextva
 )
 
 # Terminal event types that end a call's latency tracking
-_TERMINAL_EVENTS = frozenset(("success", "failure"))
+_TERMINAL_EVENTS = frozenset(("success", "failure", "rejection_propagated"))
 
 
 def _make_dumps() -> Callable[[Any], str]:

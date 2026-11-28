@@ -26,6 +26,7 @@ Where each exception is raised by the library.
 | `RateLimitExceededError` | executor | `rate_limiter.acquire()` returned False; weighted limiter: message `Rate limit exceeded (<limit name>)`; shared limits with `fail_open=False` while the backend is down | Same as above (pre-call check) |
 | `BulkheadFullError` | executor | `bulkhead.acquire()` returned False, or slot could not be re-acquired after retry sleep | Pre-call: yes. Re-acquire after sleep: raised directly, no fallback |
 | `ResilienceTimeoutError` | executor timeout path (`_execute_with_timeout`, total-deadline check); also injected into a timed-out worker thread via `_interrupt_thread` on CPython | per-attempt timeout, overall deadline exhausted (`_on_total_timeout`), or a stream idle for longer than `stream_idle_seconds` (raised from the wrapped iterator, after the call returned) | Goes through normal retry/circuit/fallback handling as an `Exception` |
+| `ServiceRejectionError` | executor propagation path (`_handle_propagated_rejection` for rejections escaped from the wrapped function, `_wrap_own_rejection` for this executor's own pre-call gates and retry breaker recheck; 0.6.0, only with `PropagationConfig`) | a downstream `CircuitOpenError`, `RateLimitExceededError` or already-wrapped `ServiceRejectionError` escaped the wrapped function, or this executor's own circuit/rate-limit gate rejected; the service label is the registry name when built via a registry, else the function name; carries `service`, `rejection_type`, `retry_after`, original error on `__cause__` | Yes (plain handler and the fallback router both treat it as a rejection); a downstream rejection is not counted on the outer breaker and not retried unless `count_as_failure` / `retry_rejections` opt in; the executor's own gate rejection is still emitted behind its normal `CIRCUIT_OPEN` / `RATE_LIMITED` event before wrapping |
 
 ## Custom Exception Classes
 
@@ -34,6 +35,7 @@ Where each exception is raised by the library.
 - `BulkheadFullError(ResilienceError)`.
 - `RateLimitExceededError(ResilienceError)` - defined in `_exceptions.py`, re-exported from `_rate_limiter.py`.
 - `ResilienceTimeoutError(ResilienceError, TimeoutError)` - also a builtin `TimeoutError` for backward compatibility.
+- `ServiceRejectionError(ResilienceError)` - wraps a confirmed downstream rejection (0.6.0); attributes `service`, `rejection_type`, `retry_after`, with the original rejection on `__cause__`. `rejection_type` stays the original classification when re-wrapped.
 
 ## Config Validation (`ValueError` in `__post_init__`, `src/pyresilience/_types.py`)
 

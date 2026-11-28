@@ -75,6 +75,7 @@ Not applicable.
 | `src/pyresilience/_executor.py` | `_SyncExecutor`, `_AsyncExecutor`, `_compute_delay`, `shutdown`, `enable_in_flight_tracking`, `get_in_flight_count`, `_interrupt_thread` |
 | `src/pyresilience/_events.py` | `_emit` |
 | `src/pyresilience/_fallback.py` | `_apply_fallback(_async)`, `_FallbackRouter` (`fallback.md`) |
+| `src/pyresilience/_propagation.py` | `DOWNSTREAM_REJECTIONS`, `wrap_downstream_rejection` (re-wraps for a caller while keeping the origin), `wrap_own_rejection` (tags a rejection this executor raised at its own gates): classify confirmed rejections into `ServiceRejectionError`; shared by both executors (0.6.0) |
 | `src/pyresilience/_parts.py` | `_Parts`, `_build_parts`: breaker, limiter, retry budget, router built once per executor or per registry name (`shared-state.md`) |
 | `src/pyresilience/_stream.py` | idle-timeout iterator wrappers; each sync stream is read by its own daemon thread (not the timeout pool) that runs in `contextvars.copy_context()` taken at the first `next()`, so the stream body sees the caller's context variables; `with` / `async with` are forwarded |
 | `src/pyresilience/_registry.py` | `ResilienceRegistry`: `register`, `set_default`, `get`, `get_or_default`, `decorator`, `get_executor`, `names`, `unregister`, `clear` |
@@ -98,6 +99,8 @@ Verified in `src/pyresilience/_executor.py`.
 | `_timeout_total` | Overall deadline in seconds: `TimeoutConfig.seconds` when `per_attempt=False`, else `total_seconds`, else 0 (none) |
 | `_on_total_timeout(func_name, listeners, cause)` | Called by the retry loops when the deadline is spent: emits `TIMEOUT` ("exceeded total ... budget") unless the last attempt itself timed out and already reported it, then fallback if `fallback_on` matches the timeout error or its cause (`_fallback_match`; the handler receives the matched error, the `FALLBACK_USED` event still carries the timeout error), else `FAILURE` and raises `ResilienceTimeoutError` with `__cause__` set to the last error |
 | `_on_rate_limited(func_name, listeners, blocker)` | Rejection path of the weighted limiter (`rate-limiting.md`) |
+| `_handle_propagated_rejection(exc, func_name, listeners, has_listeners, attempt)` (sync/async twins; 0.6.0) | Wraps a confirmed downstream rejection via `_propagation.wrap_downstream_rejection`, emits `REJECTION_PROPAGATED`, then fallback (handler/router) or raises the wrapped error. The gate in `_execute_direct`/`_execute_with_retry` skips breaker recording and retry unless `count_as_failure`/`retry_rejections` opt in |
+| `_service_name` / `_service_label(func_name)` / `_wrap_own_rejection(...)` (sync/async twins; 0.6.0) | `_service_name` is the registry `state_key` (empty string without a registry); the label falls back to the function name. The pre-call circuit/rate-limit gates, the weighted-limiter `_on_rate_limited` path and the retry-loop breaker recheck build their raw rejection and, when propagation is enabled, replace it via `_wrap_own_rejection` (emits `REJECTION_PROPAGATED` with attempt 0 at the gates) before fallback/raise. `BulkheadFullError` gates are deliberately not wrapped |
 | deadline in `_execute_with_retry` | `deadline = monotonic() + _timeout_total`; each attempt gets `min(seconds, time left)`; a retry wait that cannot fit in the time left ends in `_on_total_timeout` |
 
 <!-- /agent-updatable -->

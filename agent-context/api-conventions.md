@@ -38,7 +38,7 @@ Not applicable (no HTTP surface). Import root is `pyresilience`.
 
 <!-- agent-updatable -->
 
-Enumerated from `__all__` in `src/pyresilience/__init__.py` (46 entries).
+Enumerated from `__all__` in `src/pyresilience/__init__.py` (48 entries).
 
 ### Decorator and registry
 
@@ -64,6 +64,7 @@ Enumerated from `__all__` in `src/pyresilience/__init__.py` (46 entries).
 | `RateLimit` | dataclass: an additional limit (`max_units`, `period`, `name`, `cost`, `actual_cost`) | `_types.py` |
 | `RateLimitFeedback` | frozen dataclass: server report (`retry_after`, `remaining`) returned by `RateLimiterConfig.feedback` | `_types.py` |
 | `SharedStateConfig` | dataclass (`backend`, `key`, `sync_interval`, `fail_open`; method `sync_now()`) | `_types.py` |
+| `PropagationConfig` | dataclass (`wrap_rejections`, `count_as_failure`, `retry_rejections`): how confirmed downstream rejections propagate; 0.6.0 | `_types.py` |
 
 New config fields (all optional, defaults keep old behaviour):
 
@@ -78,13 +79,14 @@ New config fields (all optional, defaults keep old behaviour):
 | `FallbackConfig` | `alternatives` | callables tried in order with the original arguments |
 | `FallbackConfig` | `cooldown`, `cooldown_threshold` | skip a failing target for `cooldown` seconds after N consecutive failures |
 | `ResilienceConfig` | `shared_state` | `SharedStateConfig`; also `@resilient(shared_state=...)` |
+| `ResilienceConfig` | `propagation` | `PropagationConfig`; also `@resilient(propagation=...)`; 0.6.0, absent config keeps legacy behaviour |
 
 ### Events and observability
 
 | Symbol | Kind | Defined in |
 |---|---|---|
 | `ResilienceEvent` | frozen dataclass | `_types.py` |
-| `EventType` | enum (0.5.0 adds `COOLDOWN`) | `_types.py` |
+| `EventType` | enum (0.5.0 adds `COOLDOWN`; 0.6.0 adds `REJECTION_PROPAGATED`) | `_types.py` |
 | `CircuitState` | enum | `_types.py` |
 | `ResilienceListener` | type alias `Callable[[ResilienceEvent], None]` | `_types.py` |
 | `JsonEventLogger` | class (listener) | `_logging.py` |
@@ -106,7 +108,7 @@ New config fields (all optional, defaults keep old behaviour):
 
 | Symbol | Kind | Defined in |
 |---|---|---|
-| `ResilienceError`, `CircuitOpenError`, `BulkheadFullError`, `RateLimitExceededError`, `ResilienceTimeoutError` | exceptions | `_exceptions.py` (`RateLimitExceededError` is re-exported by `_rate_limiter.py`) |
+| `ResilienceError`, `CircuitOpenError`, `BulkheadFullError`, `RateLimitExceededError`, `ResilienceTimeoutError`, `ServiceRejectionError` | exceptions | `_exceptions.py` (`RateLimitExceededError` is re-exported by `_rate_limiter.py`; `ServiceRejectionError` added in 0.6.0 carries `service`, `rejection_type`, `retry_after` and chains the original rejection on `__cause__`) |
 
 See `error-handling.md`.
 

@@ -30,6 +30,7 @@ from pyresilience._exceptions import (
     BulkheadFullError,
     CircuitOpenError,
     ResilienceTimeoutError,
+    ServiceRejectionError,
 )
 from pyresilience._fallback import (
     _apply_fallback,
@@ -39,6 +40,11 @@ from pyresilience._fallback import (
 )
 from pyresilience._logging import _call_id_counter, call_id_var
 from pyresilience._parts import _build_parts, _Parts
+from pyresilience._propagation import (
+    DOWNSTREAM_REJECTIONS,
+    wrap_downstream_rejection,
+    wrap_own_rejection,
+)
 from pyresilience._rate_limiter import AsyncRateLimiter, RateLimiter, RateLimitExceededError
 from pyresilience._stream import _wrap_stream
 from pyresilience._types import (
@@ -208,12 +214,16 @@ class _SyncExecutor:
         "_ignore_on",
         "_listeners",
         "_max_attempts",
+        "_propagation_counts_failure",
+        "_propagation_enabled",
+        "_propagation_retries",
         "_rate_limiter",
         "_retry_budget",
         "_retry_cfg",
         "_retry_on",
         "_retry_on_result",
         "_router",
+        "_service_name",
         "_slow_call_duration",
         "_stream_idle",
         "_timeout_per_attempt",
@@ -231,6 +241,9 @@ class _SyncExecutor:
     ) -> None:
         self._listeners = list(config.listeners)
         self._has_listeners = bool(self._listeners)
+        # A registry name identifies the service when shared parts are used;
+        # otherwise the decorated function name is filled in per call.
+        self._service_name = state_key if shared is not None else ""
 
         # Pre-cache tuples for isinstance checks (avoids per-call list→tuple conversion)
         self._retry_on: tuple[Type[BaseException], ...] = (
@@ -274,6 +287,12 @@ class _SyncExecutor:
         self._fast_path = (
             config.retry is None and config.timeout is None and self._slow_call_duration == 0.0
         )
+
+        # Downstream rejection propagation (opt-in; absent config keeps old behaviour)
+        propagation = config.propagation
+        self._propagation_enabled = propagation is not None and propagation.wrap_rejections
+        self._propagation_counts_failure = propagation is not None and propagation.count_as_failure
+        self._propagation_retries = propagation is not None and propagation.retry_rejections
 
         # Share global pool unless custom pool_size is configured
         _default_pool_size = min(32, (os.cpu_count() or 1) + 4)
@@ -369,7 +388,9 @@ class _SyncExecutor:
                 func_name,
                 detail=f"limit '{blocker}' exceeded",
             )
-        err = RateLimitExceededError(f"Rate limit exceeded ({blocker})")
+        err: Exception = RateLimitExceededError(f"Rate limit exceeded ({blocker})")
+        if self._propagation_enabled:
+            err = self._wrap_own_rejection(err, func_name, listeners, has_listeners, 0)
         fallback_cfg = self._fallback_cfg
         if fallback_cfg is not None:
             if has_listeners:
@@ -402,6 +423,63 @@ class _SyncExecutor:
         if has_listeners:
             _emit(listeners, EventType.FAILURE, func_name, error=err)
         raise err
+
+    def _service_label(self, func_name: str) -> str:
+        """The service identity attached to this executor's own rejections."""
+        return self._service_name or func_name
+
+    def _wrap_own_rejection(
+        self,
+        exc: Exception,
+        func_name: str,
+        listeners: list[ResilienceListener],
+        has_listeners: bool,
+        attempt: int,
+    ) -> ServiceRejectionError:
+        """Wrap a rejection this executor raised itself, naming its service."""
+        wrapped = wrap_own_rejection(exc, self._service_label(func_name))
+        if has_listeners:
+            _emit(
+                listeners,
+                EventType.REJECTION_PROPAGATED,
+                func_name,
+                attempt=attempt,
+                error=wrapped,
+                detail=f"{wrapped.rejection_type} from service '{wrapped.service}'",
+            )
+        return wrapped
+
+    def _handle_propagated_rejection(
+        self,
+        exc: Exception,
+        func_name: str,
+        listeners: list[ResilienceListener],
+        has_listeners: bool,
+        attempt: int,
+    ) -> Any:
+        """Classify a rejection already confirmed by a downstream service.
+
+        The rejection is wrapped with the originating service and a recoverability
+        hint. It is not recorded on this executor's breaker and not retried unless
+        the propagation config explicitly opts in. Fallback still applies exactly
+        as for other errors.
+        """
+        wrapped = wrap_downstream_rejection(exc, self._service_label(func_name))
+        if has_listeners:
+            _emit(
+                listeners,
+                EventType.REJECTION_PROPAGATED,
+                func_name,
+                attempt=attempt,
+                error=wrapped,
+                detail=f"{wrapped.rejection_type} from service '{wrapped.service}'",
+            )
+        fallback_cfg = self._fallback_cfg
+        if fallback_cfg is not None and _fallback_match(wrapped, self._fallback_on) is not None:
+            if has_listeners:
+                _emit(listeners, EventType.FALLBACK_USED, func_name, error=wrapped)
+            return _apply_fallback(fallback_cfg, wrapped)
+        raise wrapped
 
     def _execute_core(
         self, func: Callable[..., Any], func_name: str, *args: Any, **kwargs: Any
@@ -441,13 +519,16 @@ class _SyncExecutor:
             if circuit_breaker is not None and not circuit_breaker.allow_request():
                 if has_listeners:
                     _emit(listeners, EventType.CIRCUIT_OPEN, func_name)
+                rejection: Exception = CircuitOpenError("Circuit breaker is open")
+                if self._propagation_enabled:
+                    rejection = self._wrap_own_rejection(
+                        rejection, func_name, listeners, has_listeners, 0
+                    )
                 if fallback_cfg is not None:
                     if has_listeners:
                         _emit(listeners, EventType.FALLBACK_USED, func_name)
-                    return _apply_fallback(
-                        fallback_cfg, CircuitOpenError("Circuit breaker is open")
-                    )
-                raise CircuitOpenError("Circuit breaker is open")
+                    return _apply_fallback(fallback_cfg, rejection)
+                raise rejection
 
             # Rate limiter
             rate_limiter = self._rate_limiter
@@ -462,13 +543,16 @@ class _SyncExecutor:
                 elif not rate_limiter.acquire():
                     if has_listeners:
                         _emit(listeners, EventType.RATE_LIMITED, func_name)
+                    rejection = RateLimitExceededError("Rate limit exceeded")
+                    if self._propagation_enabled:
+                        rejection = self._wrap_own_rejection(
+                            rejection, func_name, listeners, has_listeners, 0
+                        )
                     if fallback_cfg is not None:
                         if has_listeners:
                             _emit(listeners, EventType.FALLBACK_USED, func_name)
-                        return _apply_fallback(
-                            fallback_cfg, RateLimitExceededError("Rate limit exceeded")
-                        )
-                    raise RateLimitExceededError("Rate limit exceeded")
+                        return _apply_fallback(fallback_cfg, rejection)
+                    raise rejection
 
             # Bulkhead
             bulkhead = self._bulkhead
@@ -547,6 +631,16 @@ class _SyncExecutor:
                 )
             return result
         except Exception as exc:
+            if self._propagation_enabled and isinstance(exc, DOWNSTREAM_REJECTIONS):
+                # A downstream service already classified this: do not count it
+                # here unless explicitly configured to.
+                if self._propagation_counts_failure and circuit_breaker is not None:
+                    new_state = circuit_breaker.record_failure(0.0)
+                    if new_state == CircuitState.OPEN and has_listeners:
+                        _emit(listeners, EventType.CIRCUIT_OPEN, func_name, error=exc)
+                return self._handle_propagated_rejection(
+                    exc, func_name, listeners, has_listeners, 1
+                )
             if (
                 circuit_breaker is not None
                 and isinstance(exc, self._circuit_error_types)
@@ -622,7 +716,11 @@ class _SyncExecutor:
                 if circuit_breaker is not None and not circuit_breaker.allow_request():
                     if has_listeners:
                         _emit(listeners, EventType.CIRCUIT_OPEN, func_name)
-                    err = CircuitOpenError("Circuit breaker is open")
+                    err: Exception = CircuitOpenError("Circuit breaker is open")
+                    if self._propagation_enabled:
+                        err = self._wrap_own_rejection(
+                            err, func_name, listeners, has_listeners, attempt
+                        )
                     if fallback_cfg is not None and isinstance(err, fallback_on):
                         if has_listeners:
                             _emit(listeners, EventType.FALLBACK_USED, func_name)
@@ -739,6 +837,54 @@ class _SyncExecutor:
             except Exception as exc:
                 last_exc = exc
                 duration = (time.monotonic() - call_start) if track_duration else 0.0
+
+                # A rejection already confirmed by a downstream service: it belongs
+                # to that service, so it is forwarded with its origin instead of being
+                # counted or retried here (unless the propagation config opts in).
+                if self._propagation_enabled and isinstance(exc, DOWNSTREAM_REJECTIONS):
+                    if self._propagation_counts_failure and circuit_breaker is not None:
+                        new_state = circuit_breaker.record_failure(duration)
+                        if new_state == CircuitState.OPEN and has_listeners:
+                            _emit(listeners, EventType.CIRCUIT_OPEN, func_name, error=exc)
+                    if (
+                        self._propagation_retries
+                        and attempt < max_attempts
+                        and isinstance(exc, retry_on)
+                    ):
+                        retry_budget = self._retry_budget
+                        if retry_budget is None or retry_budget.acquire():
+                            delay = self._resolve_delay(attempt, exc)
+                            if not deadline or time.monotonic() + delay < deadline:
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY,
+                                        func_name,
+                                        attempt=attempt,
+                                        error=exc,
+                                        detail=f"retrying in {delay:.2f}s",
+                                    )
+                                if bulkhead is not None and bulkhead_held[0]:
+                                    bulkhead.release()
+                                    bulkhead_held[0] = False
+                                time.sleep(delay)
+                                if bulkhead is not None and not bulkhead_held[0]:
+                                    if not bulkhead.acquire():
+                                        raise BulkheadFullError("Bulkhead full") from exc
+                                    bulkhead_held[0] = True
+                                continue
+                        elif has_listeners:
+                            _emit(
+                                listeners,
+                                EventType.RETRY_EXHAUSTED,
+                                func_name,
+                                attempt=attempt,
+                                error=exc,
+                                detail="retry budget exhausted",
+                            )
+                    return self._handle_propagated_rejection(
+                        exc, func_name, listeners, has_listeners, attempt
+                    )
 
                 # Circuit breaker tracking — ignored exceptions must never record failure
                 if (
@@ -895,12 +1041,16 @@ class _AsyncExecutor:
         "_ignore_on",
         "_listeners",
         "_max_attempts",
+        "_propagation_counts_failure",
+        "_propagation_enabled",
+        "_propagation_retries",
         "_rate_limiter",
         "_retry_budget",
         "_retry_cfg",
         "_retry_on",
         "_retry_on_result",
         "_router",
+        "_service_name",
         "_slow_call_duration",
         "_stream_idle",
         "_timeout_per_attempt",
@@ -917,6 +1067,9 @@ class _AsyncExecutor:
     ) -> None:
         self._listeners = list(config.listeners)
         self._has_listeners = bool(self._listeners)
+        # A registry name identifies the service when shared parts are used;
+        # otherwise the decorated function name is filled in per call.
+        self._service_name = state_key if shared is not None else ""
 
         # Pre-cache tuples for isinstance checks
         self._retry_on: tuple[Type[BaseException], ...] = (
@@ -959,6 +1112,12 @@ class _AsyncExecutor:
         self._fast_path = (
             config.retry is None and config.timeout is None and self._slow_call_duration == 0.0
         )
+
+        # Downstream rejection propagation (opt-in; absent config keeps old behaviour)
+        propagation = config.propagation
+        self._propagation_enabled = propagation is not None and propagation.wrap_rejections
+        self._propagation_counts_failure = propagation is not None and propagation.count_as_failure
+        self._propagation_retries = propagation is not None and propagation.retry_rejections
 
         # Stateful parts: built for this executor, or shared under a registry name
         parts = shared if shared is not None else _build_parts(config, state_key)
@@ -1059,7 +1218,9 @@ class _AsyncExecutor:
                 func_name,
                 detail=f"limit '{blocker}' exceeded",
             )
-        err = RateLimitExceededError(f"Rate limit exceeded ({blocker})")
+        err: Exception = RateLimitExceededError(f"Rate limit exceeded ({blocker})")
+        if self._propagation_enabled:
+            err = self._wrap_own_rejection(err, func_name, listeners, has_listeners, 0)
         fallback_cfg = self._fallback_cfg
         if fallback_cfg is not None:
             if has_listeners:
@@ -1092,6 +1253,57 @@ class _AsyncExecutor:
         if has_listeners:
             _emit(listeners, EventType.FAILURE, func_name, error=err)
         raise err
+
+    def _service_label(self, func_name: str) -> str:
+        """The service identity attached to this executor's own rejections."""
+        return self._service_name or func_name
+
+    def _wrap_own_rejection(
+        self,
+        exc: Exception,
+        func_name: str,
+        listeners: list[ResilienceListener],
+        has_listeners: bool,
+        attempt: int,
+    ) -> ServiceRejectionError:
+        """Wrap a rejection this executor raised itself, naming its service."""
+        wrapped = wrap_own_rejection(exc, self._service_label(func_name))
+        if has_listeners:
+            _emit(
+                listeners,
+                EventType.REJECTION_PROPAGATED,
+                func_name,
+                attempt=attempt,
+                error=wrapped,
+                detail=f"{wrapped.rejection_type} from service '{wrapped.service}'",
+            )
+        return wrapped
+
+    async def _handle_propagated_rejection(
+        self,
+        exc: Exception,
+        func_name: str,
+        listeners: list[ResilienceListener],
+        has_listeners: bool,
+        attempt: int,
+    ) -> Any:
+        """Async twin of the sync propagated-rejection classifier."""
+        wrapped = wrap_downstream_rejection(exc, self._service_label(func_name))
+        if has_listeners:
+            _emit(
+                listeners,
+                EventType.REJECTION_PROPAGATED,
+                func_name,
+                attempt=attempt,
+                error=wrapped,
+                detail=f"{wrapped.rejection_type} from service '{wrapped.service}'",
+            )
+        fallback_cfg = self._fallback_cfg
+        if fallback_cfg is not None and _fallback_match(wrapped, self._fallback_on) is not None:
+            if has_listeners:
+                _emit(listeners, EventType.FALLBACK_USED, func_name, error=wrapped)
+            return await _apply_fallback_async(fallback_cfg, wrapped)
+        raise wrapped
 
     async def _execute_core(
         self, func: Callable[..., Any], func_name: str, *args: Any, **kwargs: Any
@@ -1131,13 +1343,16 @@ class _AsyncExecutor:
             if circuit_breaker is not None and not circuit_breaker.allow_request():
                 if has_listeners:
                     _emit(listeners, EventType.CIRCUIT_OPEN, func_name)
+                rejection: Exception = CircuitOpenError("Circuit breaker is open")
+                if self._propagation_enabled:
+                    rejection = self._wrap_own_rejection(
+                        rejection, func_name, listeners, has_listeners, 0
+                    )
                 if fallback_cfg is not None:
                     if has_listeners:
                         _emit(listeners, EventType.FALLBACK_USED, func_name)
-                    return await _apply_fallback_async(
-                        fallback_cfg, CircuitOpenError("Circuit breaker is open")
-                    )
-                raise CircuitOpenError("Circuit breaker is open")
+                    return await _apply_fallback_async(fallback_cfg, rejection)
+                raise rejection
 
             # Rate limiter
             rate_limiter = self._rate_limiter
@@ -1152,13 +1367,16 @@ class _AsyncExecutor:
                 elif not await rate_limiter.acquire():
                     if has_listeners:
                         _emit(listeners, EventType.RATE_LIMITED, func_name)
+                    rejection = RateLimitExceededError("Rate limit exceeded")
+                    if self._propagation_enabled:
+                        rejection = self._wrap_own_rejection(
+                            rejection, func_name, listeners, has_listeners, 0
+                        )
                     if fallback_cfg is not None:
                         if has_listeners:
                             _emit(listeners, EventType.FALLBACK_USED, func_name)
-                        return await _apply_fallback_async(
-                            fallback_cfg, RateLimitExceededError("Rate limit exceeded")
-                        )
-                    raise RateLimitExceededError("Rate limit exceeded")
+                        return await _apply_fallback_async(fallback_cfg, rejection)
+                    raise rejection
 
             # Bulkhead
             bulkhead = self._bulkhead
@@ -1238,6 +1456,16 @@ class _AsyncExecutor:
                 )
             return result
         except Exception as exc:
+            if self._propagation_enabled and isinstance(exc, DOWNSTREAM_REJECTIONS):
+                # A downstream service already classified this: do not count it
+                # here unless explicitly configured to.
+                if self._propagation_counts_failure and circuit_breaker is not None:
+                    new_state = circuit_breaker.record_failure(0.0)
+                    if new_state == CircuitState.OPEN and has_listeners:
+                        _emit(listeners, EventType.CIRCUIT_OPEN, func_name, error=exc)
+                return await self._handle_propagated_rejection(
+                    exc, func_name, listeners, has_listeners, 1
+                )
             if (
                 circuit_breaker is not None
                 and isinstance(exc, self._circuit_error_types)
@@ -1313,7 +1541,11 @@ class _AsyncExecutor:
                 if circuit_breaker is not None and not circuit_breaker.allow_request():
                     if has_listeners:
                         _emit(listeners, EventType.CIRCUIT_OPEN, func_name)
-                    err = CircuitOpenError("Circuit breaker is open")
+                    err: Exception = CircuitOpenError("Circuit breaker is open")
+                    if self._propagation_enabled:
+                        err = self._wrap_own_rejection(
+                            err, func_name, listeners, has_listeners, attempt
+                        )
                     if fallback_cfg is not None and isinstance(err, fallback_on):
                         if has_listeners:
                             _emit(listeners, EventType.FALLBACK_USED, func_name)
@@ -1442,6 +1674,54 @@ class _AsyncExecutor:
             except Exception as exc:
                 last_exc = exc
                 duration = (time.monotonic() - call_start) if track_duration else 0.0
+
+                # A rejection already confirmed by a downstream service: it belongs
+                # to that service, so it is forwarded with its origin instead of being
+                # counted or retried here (unless the propagation config opts in).
+                if self._propagation_enabled and isinstance(exc, DOWNSTREAM_REJECTIONS):
+                    if self._propagation_counts_failure and circuit_breaker is not None:
+                        new_state = circuit_breaker.record_failure(duration)
+                        if new_state == CircuitState.OPEN and has_listeners:
+                            _emit(listeners, EventType.CIRCUIT_OPEN, func_name, error=exc)
+                    if (
+                        self._propagation_retries
+                        and attempt < max_attempts
+                        and isinstance(exc, retry_on)
+                    ):
+                        retry_budget = self._retry_budget
+                        if retry_budget is None or retry_budget.acquire():
+                            delay = self._resolve_delay(attempt, exc)
+                            if not deadline or time.monotonic() + delay < deadline:
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY,
+                                        func_name,
+                                        attempt=attempt,
+                                        error=exc,
+                                        detail=f"retrying in {delay:.2f}s",
+                                    )
+                                if bulkhead is not None and bulkhead_held[0]:
+                                    bulkhead.release()
+                                    bulkhead_held[0] = False
+                                await asyncio.sleep(delay)
+                                if bulkhead is not None and not bulkhead_held[0]:
+                                    if not await bulkhead.acquire():
+                                        raise BulkheadFullError("Bulkhead full") from exc
+                                    bulkhead_held[0] = True
+                                continue
+                        elif has_listeners:
+                            _emit(
+                                listeners,
+                                EventType.RETRY_EXHAUSTED,
+                                func_name,
+                                attempt=attempt,
+                                error=exc,
+                                detail="retry budget exhausted",
+                            )
+                    return await self._handle_propagated_rejection(
+                        exc, func_name, listeners, has_listeners, attempt
+                    )
 
                 # Circuit breaker tracking — ignored exceptions must never record failure
                 if (

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-28
+
+### Added
+- Downstream rejection propagation: `PropagationConfig` on `@resilient` and `ResilienceConfig` (opt-in; absent config keeps the previous behaviour). With `wrap_rejections=True` (the default when the config is supplied), a `CircuitOpenError` or `RateLimitExceededError` already raised by a nested decorated service escapes the wrapped function as a `ServiceRejectionError` carrying the originating `service`, the original `rejection_type` and an optional `retry_after` hint; the original exception stays on `__cause__` and the origin is preserved through any number of decorated layers.
+- `PropagationConfig.count_as_failure` (default `False`): propagated downstream rejections are not recorded on the outer circuit breaker, so one classified failure is never counted at several layers. Set `True` to count them like ordinary errors.
+- `PropagationConfig.retry_rejections` (default `False`): the outer executor forwards a confirmed downstream rejection immediately instead of retrying it. Set `True` to route it through the normal retry path (retry budget, backoff and overall deadline still apply).
+- New `EventType.REJECTION_PROPAGATED`, emitted once per propagated rejection with the wrapped error and the originating service in the detail. Fallback handlers and alternatives receive the wrapped error, including through the cooldown router.
+- An executor's own pre-call rejections (open circuit breaker, full rate limiter including the weighted limiter, and the breaker recheck before a retry attempt) are tagged at their source with the owning service: the registry name when created via `ResilienceRegistry`, otherwise the decorated function name.
+- Sync and async executors apply identical propagation rules; unclassified exceptions (including `BulkheadFullError` and user exceptions) keep their existing handling.
+
 ## [0.5.0] - 2026-11-14
 
 ### Added

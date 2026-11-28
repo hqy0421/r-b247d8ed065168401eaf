@@ -128,6 +128,7 @@ Top-level files are universal singletons; plural folders hold variable-count ite
 | Presets | `src/pyresilience/_presets.py`, `presets.py` | `api-conventions.md` |
 | Events, logging, metrics, context | `src/pyresilience/_logging.py`, `_types.py` | `glossary.md` |
 | Health check, graceful shutdown | `_health.py`, `_executor.py` | `domains/executor-pipeline.md` |
+| Downstream rejection propagation (0.6.0) | `_propagation.py`, `_exceptions.py` (`ServiceRejectionError`), `_types.py` (`PropagationConfig`, `REJECTION_PROPAGATED`) | `domains/executor-pipeline.md`, `error-handling.md` |
 | Framework, telemetry, HTTP and Redis adapters | `src/pyresilience/contrib/` | `integrations/` |
 
 <!-- /agent-updatable -->

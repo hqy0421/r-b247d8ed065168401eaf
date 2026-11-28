@@ -12,6 +12,7 @@ from pyresilience._types import (
     CacheConfig,
     CircuitBreakerConfig,
     FallbackConfig,
+    PropagationConfig,
     RateLimiterConfig,
     ResilienceConfig,
     ResilienceListener,
@@ -41,6 +42,7 @@ def resilient(
     retry_budget: Optional[RetryBudgetConfig] = ...,
     listeners: Optional[list[ResilienceListener]] = ...,
     shared_state: Optional[SharedStateConfig] = ...,
+    propagation: Optional[PropagationConfig] = ...,
 ) -> Callable[[F], F]: ...
 
 
@@ -57,6 +59,7 @@ def resilient(
     retry_budget: Optional[RetryBudgetConfig] = None,
     listeners: Optional[list[ResilienceListener]] = None,
     shared_state: Optional[SharedStateConfig] = None,
+    propagation: Optional[PropagationConfig] = None,
 ) -> Any:
     """Decorator that applies resilience patterns to a function.
 
@@ -83,6 +86,9 @@ def resilient(
         listeners: List of callbacks to receive resilience events.
         shared_state: Share circuit breaker, rate limit and retry budget state
             between processes through a state backend.
+        propagation: How rejections already confirmed by a downstream decorated
+            service (its circuit breaker or rate limiter) travel through this
+            executor; see PropagationConfig.
     """
     config = ResilienceConfig(
         retry=retry,
@@ -95,6 +101,7 @@ def resilient(
         retry_budget=retry_budget,
         listeners=listeners or [],
         shared_state=shared_state,
+        propagation=propagation,
     )
 
     def decorator(fn: F) -> F:

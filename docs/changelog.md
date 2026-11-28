@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.0 (2026-11-28)
+
+### New Features
+- **Downstream rejection propagation**: `PropagationConfig` on `@resilient` (opt-in). A `CircuitOpenError` or `RateLimitExceededError` raised by a nested decorated service propagates as a locatable `ServiceRejectionError` (`service`, `rejection_type`, optional `retry_after`, original error on `__cause__`), preserving the origin through multiple layers. See [Propagation](advanced/propagation.md)
+- **No double counting**: by default a propagated rejection is not recorded on the outer circuit breaker (`count_as_failure=False`) and not retried (`retry_rejections=False`); both are explicit opt-in switches that keep the retry budget, backoff and overall deadline rules
+- **`EventType.REJECTION_PROPAGATED`**: one event per propagated rejection; fallback handlers and alternatives receive the wrapped error
+- **Source-tagged gate rejections**: an executor's own circuit-breaker and rate-limiter (including weighted limiter) rejections, plus the breaker recheck before a retry, are wrapped at the source with the owning service — the registry name under a `ResilienceRegistry`, otherwise the function name
+
 ## v0.5.0 (2026-11-14)
 
 ### New Features

@@ -39,6 +39,7 @@ class ResilienceEvent:
 | `SUCCESS` | The call succeeded |
 | `FAILURE` | The call failed (non-retryable or exhausted) |
 | `SLOW_CALL` | A call exceeded the slow call duration threshold |
+| `REJECTION_PROPAGATED` | A rejection already confirmed by a downstream decorated service was forwarded wrapped |
 
 ## Context Propagation
 

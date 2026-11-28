@@ -14,6 +14,7 @@ from pyresilience._exceptions import (
     CircuitOpenError,
     ResilienceError,
     ResilienceTimeoutError,
+    ServiceRejectionError,
 )
 from pyresilience._executor import enable_in_flight_tracking, get_in_flight_count, shutdown
 from pyresilience._health import health_check
@@ -29,6 +30,7 @@ from pyresilience._types import (
     CircuitState,
     EventType,
     FallbackConfig,
+    PropagationConfig,
     RateLimit,
     RateLimiterConfig,
     RateLimitFeedback,
@@ -41,7 +43,7 @@ from pyresilience._types import (
     TimeoutConfig,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "AsyncRateLimiter",
@@ -58,6 +60,7 @@ __all__ = [
     "InMemoryBackend",
     "JsonEventLogger",
     "MetricsCollector",
+    "PropagationConfig",
     "RateLimit",
     "RateLimitExceededError",
     "RateLimitFeedback",
@@ -73,6 +76,7 @@ __all__ = [
     "RetryBudget",
     "RetryBudgetConfig",
     "RetryConfig",
+    "ServiceRejectionError",
     "SharedStateConfig",
     "StateBackend",
     "TimeoutConfig",

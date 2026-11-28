@@ -51,6 +51,7 @@ nav:
       - HTTP & LLM Helpers: advanced/http.md
       - Observability: advanced/observability.md
       - Combining Patterns: advanced/combining.md
+      - Downstream Propagation: advanced/propagation.md
       - Framework Integrations: advanced/frameworks.md
       - Performance: advanced/performance.md
   - API Reference: api.md

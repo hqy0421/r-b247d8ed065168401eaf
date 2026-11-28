@@ -35,6 +35,8 @@
 | In-flight tracking | Lazy counter of running calls, enabled by `enable_in_flight_tracking()` or `shutdown()`. |
 | `resilience_context` | `ContextVar[Optional[dict]]`; its value is copied into `ResilienceEvent.context`. |
 | Contrib | Optional adapters under `src/pyresilience/contrib/`. |
+| Downstream rejection | A `CircuitOpenError` or `RateLimitExceededError` raised by a nested decorated service's own breaker or limiter. With `PropagationConfig` (0.6.0) it is forwarded as a `ServiceRejectionError` naming the originating service instead of being counted or retried at each outer layer. |
+| `ServiceRejectionError` | `ResilienceError` wrapping a confirmed rejection; attributes `service`, `rejection_type`, `retry_after`, original error on `__cause__`; re-wrapping keeps the origin. Raised both for rejections escaped from a nested service (`_handle_propagated_rejection`) and for this executor's own circuit/rate-limit gates when propagation is enabled (`_wrap_own_rejection`; service = registry name or function name). |
 
 ## Abbreviations
 
@@ -53,6 +55,6 @@
 `CLOSED = "closed"`, `OPEN = "open"`, `HALF_OPEN = "half_open"`.
 
 ### `EventType` (`src/pyresilience/_types.py`)
-`RETRY`, `RETRY_EXHAUSTED`, `TIMEOUT`, `CIRCUIT_OPEN`, `CIRCUIT_HALF_OPEN`, `CIRCUIT_CLOSED`, `FALLBACK_USED`, `COOLDOWN`, `BULKHEAD_REJECTED`, `RATE_LIMITED`, `CACHE_HIT`, `CACHE_MISS`, `SLOW_CALL`, `SUCCESS`, `FAILURE` (values are the lowercase snake_case names). `CIRCUIT_HALF_OPEN` is defined but no code under `src/` emits it (verified by grep).
+`RETRY`, `RETRY_EXHAUSTED`, `TIMEOUT`, `CIRCUIT_OPEN`, `CIRCUIT_HALF_OPEN`, `CIRCUIT_CLOSED`, `FALLBACK_USED`, `COOLDOWN`, `BULKHEAD_REJECTED`, `RATE_LIMITED`, `CACHE_HIT`, `CACHE_MISS`, `SLOW_CALL`, `SUCCESS`, `FAILURE`, `REJECTION_PROPAGATED` (0.6.0; values are the lowercase snake_case names). `CIRCUIT_HALF_OPEN` is defined but no code under `src/` emits it (verified by grep).
 
 <!-- /agent-updatable -->
